@@ -1,0 +1,78 @@
+#!/usr/bin/env python3
+"""Static checks on FINAL deb payloads, not only pre-packaging objects. No iOS execution."""
+import pathlib,subprocess,tempfile,plistlib,struct,json,hashlib,re,sys,shutil
+ROOT=pathlib.Path(__file__).resolve().parents[1]
+DIST=pathlib.Path(sys.argv[1] if len(sys.argv)>1 else ROOT/'dist').resolve()
+
+def macho(path):
+    data=path.read_bytes();assert data[:4]==b'\xca\xfe\xba\xbe','Expected universal Mach-O'
+    result=[]
+    for i in range(struct.unpack_from('>I',data,4)[0]):
+        cpu,sub,off,size,align=struct.unpack_from('>IIIII',data,8+20*i)
+        assert cpu==0x100000c and off+size<=len(data)
+        b=data[off:off+size];magic,cputype,subtype,ft,ncmds,cmdsize,flags=struct.unpack_from('<7I',b)
+        assert magic==0xfeedfacf and ft==6,'Expected MH_DYLIB'
+        pos=32;commands=[];install='';minimum=None;classstrings=b''
+        for _ in range(ncmds):
+            cmd,cs=struct.unpack_from('<II',b,pos);commands.append(cmd)
+            if cmd==0xd:
+                no=struct.unpack_from('<I',b,pos+8)[0];install=b[pos+no:pos+cs].split(b'\0')[0].decode()
+            if cmd==0x32:
+                plat,mi,sdk=struct.unpack_from('<III',b,pos+8);assert plat==2;minimum=mi
+            if cmd in (0x21,0x2c):assert struct.unpack_from('<I',b,pos+16)[0]==0,'Encrypted output unexpected'
+            if cmd==0x19:
+                nsects=struct.unpack_from('<I',b,pos+64)[0]
+                for j in range(nsects):
+                    q=pos+72+j*80;name=b[q:q+16].split(b'\0')[0]
+                    if name==b'__objc_classname':
+                        addr,sz,fo=struct.unpack_from('<QQI',b,q+32);classstrings=b[fo:fo+sz]
+            if cmd==0x1d:
+                co,cn=struct.unpack_from('<II',b,pos+8);assert cn>0 and co+cn<=len(b),'Invalid code signature'
+            pos+=cs
+        assert pos==32+cmdsize
+        assert 0x1d in commands,'Missing ad-hoc signature'
+        if sub&0xffffff==2:assert 0x80000034 in commands,'arm64e requires chained fixups'
+        assert minimum is not None and minimum<=0x0f0000,'Unexpected deployment version above iOS 15'
+        for name in (b'BCVModule',b'BCVContentViewController',b'BCVTileView'):
+            assert name in classstrings,'Missing class '+name.decode()
+        result.append({'arch':'arm64e' if sub&0xffffff==2 else 'arm64','install_name':install,'minimum_encoded':minimum,'code_signature':True,'chained_fixups':0x80000034 in commands})
+    assert {x['arch'] for x in result}=={'arm64','arm64e'}
+    return result
+
+def png(path):
+    b=path.read_bytes();assert b[:8]==b'\x89PNG\r\n\x1a\n';w,h=struct.unpack_from('>II',b,16)
+    assert w>0 and h>0;return {'width':w,'height':h,'color_type':b[25]}
+
+notes=[]
+for scheme,prefix,arch in [('Rootless','var/jb','iphoneos-arm64'),('RootHide','','iphoneos-arm64e')]:
+    path=DIST/f'VPN切换_2.0.1-test1_{scheme}.deb';assert path.is_file(),path
+    fields=subprocess.check_output(['dpkg-deb','-f',str(path),'Package','Version','Architecture'],text=True)
+    assert 'com.brkr1.tweaks.betterccvpn' in fields and '2.0.1~test1' in fields and arch in fields
+    with tempfile.TemporaryDirectory() as tmp:
+        subprocess.run(['dpkg-deb','-x',str(path),tmp],check=True)
+        bundle=pathlib.Path(tmp)/prefix/'Library/ControlCenter/Bundles/BetterCCVPN.bundle'
+        assert bundle.is_dir(),bundle
+        info=plistlib.loads((bundle/'Info.plist').read_bytes())
+        for key,value in {'CFBundleName':'VPN切换','CFBundleExecutable':'BetterCCVPN','NSPrincipalClass':'BCVModule','CFBundleShortVersionString':'2.0.1','CFBundleVersion':'19','MinimumOSVersion':'15.0'}.items():assert info.get(key)==value,(key,info.get(key))
+        assert info['CCSModuleSize']['Portrait']=={'Width':1,'Height':1}
+        icons=['Icon.png','Icon@2x.png','Icon@3x.png','IconSquare.png','SettingsIcon.png','SettingsIcon@2x.png','SettingsIcon@3x.png']
+        imageinfo={name:png(bundle/name) for name in icons}
+        assert (bundle/'CustomGlyph-README.md').is_file(),'Missing optional PNG replacement instructions'
+        custom=ROOT/'Resources/CustomGlyph.png'
+        if custom.is_file():assert (bundle/'CustomGlyph.png').read_bytes()==custom.read_bytes()
+        else:assert not (bundle/'CustomGlyph.png').exists(),'Default must retain animated vector globe'
+        slices=macho(bundle/'BetterCCVPN')
+        for x in slices:
+            if scheme=='RootHide':assert x['install_name'].startswith('@loader_path/.jbroot/'),x
+            else:assert '/var/jb/' in x['install_name'],x
+        notes.append({'scheme':scheme,'filename':path.name,'sha256':hashlib.sha256(path.read_bytes()).hexdigest(),'fields':fields,'slices':slices,'icons':imageinfo,'custom_png_default':False})
+
+rows=(ROOT/'Sources/BCVRowView.m').read_text();tile=(ROOT/'Sources/BCVTileView.m').read_text()
+content=(ROOT/'Sources/BCVContentViewController.m').read_text()+(ROOT/'Sources/BCVContentViewController.h').read_text()
+assert 'colorWithAlphaComponent:0.28' in rows and 'colorWithAlphaComponent:0.26' in rows
+assert 'CCUIButtonModuleViewController' in content,'Native button controller required'
+assert 'MTMaterialView' not in tile and '_highlightGlass' not in tile,'No hand-built selected material'
+assert 'reloadCustomGlyphIfNeeded' in tile and 'CustomGlyph' in tile
+for name in ('_orbitTrack','_cometLayer','_pulseRing','_globeFill','_globe'):assert name in tile
+(DIST/'package-validation.json').write_text(json.dumps({'static_only':True,'device_tested':False,'packages':notes},ensure_ascii=False,indent=2)+'\n')
+print('PASS: final Rootless/RootHide payloads, arm64+arm64e, signatures, chained fixups, iOS 15 deployment, plist, icons, vector default and source invariants.')
