@@ -118,7 +118,9 @@ enum StorageIO {
     static func normalized(_ url: URL) -> URL { url.standardizedFileURL }
     static func canonical(_ url: URL) -> URL { normalized(url).resolvingSymlinksInPath() }
     static func contains(_ parent: URL, _ child: URL, includingSelf: Bool = true) -> Bool {
-        let a = canonical(parent).path, b = canonical(child).path
+        // Conservative on case-sensitive providers; APFS commonly aliases case and Unicode forms.
+        let a = canonical(parent).path.precomposedStringWithCanonicalMapping.lowercased()
+        let b = canonical(child).path.precomposedStringWithCanonicalMapping.lowercased()
         return (includingSelf && a == b) || b.hasPrefix(a == "/" ? "/" : a + "/")
     }
 
@@ -315,7 +317,8 @@ enum StorageCoordinator {
             result = Result { try body(actual) }
         }
         if let result = result { return try result.get() }
-        throw coordinationError ?? StorageError("文件协调失败，未执行读取。") as NSError
+        if let error = coordinationError { throw error }
+        throw StorageError("文件协调失败，未执行读取。")
     }
     static func write<T>(_ url: URL, options: NSFileCoordinator.WritingOptions = [], _ body: (URL) throws -> T) throws -> T {
         let coordinator = NSFileCoordinator(filePresenter: nil)
@@ -325,7 +328,8 @@ enum StorageCoordinator {
             result = Result { try body(actual) }
         }
         if let result = result { return try result.get() }
-        throw coordinationError ?? StorageError("文件协调失败，未执行写入。") as NSError
+        if let error = coordinationError { throw error }
+        throw StorageError("文件协调失败，未执行写入。")
     }
     static func transfer<T>(_ source: URL, folder: URL, moving: Bool,
                             _ body: (URL, URL, NSFileCoordinator) throws -> T) throws -> T {
@@ -344,7 +348,8 @@ enum StorageCoordinator {
             }
         }
         if let result = result { return try result.get() }
-        throw coordinationError ?? StorageError("文件协调失败，未执行传输。") as NSError
+        if let error = coordinationError { throw error }
+        throw StorageError("文件协调失败，未执行传输。")
     }
 }
 
@@ -397,6 +402,40 @@ extension StorageIO {
         try visit(root, 0)
     }
 
+    /// A cross-volume move must not delete source edits made after an earlier child was copied.
+    /// Compare names and streamed bytes again while still inside the coordinated write access.
+    static func verifyCopy(_ source: URL, _ destination: URL) throws {
+        func compare(_ a: URL, _ b: URL, depth: Int) throws {
+            guard depth <= 128 else { throw StorageError("目录层级超过安全上限。") }
+            let first = try checked(a), second = try checked(b)
+            guard first.isDirectory == second.isDirectory else { throw StorageError("副本类型验证失败。") }
+            if first.isDirectory {
+                let names = try fm.contentsOfDirectory(atPath: a.path)
+                let copiedNames = try fm.contentsOfDirectory(atPath: b.path)
+                guard Set(names) == Set(copiedNames) else { throw StorageError("源目录内容已改变，保留源目录。") }
+                for name in names { try compare(a.appendingPathComponent(name), b.appendingPathComponent(name), depth: depth + 1) }
+            } else {
+                guard first.size >= 0, first.size == second.size else { throw StorageError("源文件大小已改变，保留源文件。") }
+                let input = try openRead(a, expected: first)
+                defer { close(input) }
+                let output = try openRead(b, expected: second)
+                defer { close(output) }
+                var position: Int64 = 0
+                while position < first.size {
+                    let size = Int(min(128 * 1024, first.size - position))
+                    let original = try read(input, offset: position, count: size)
+                    let copy = try read(output, offset: position, count: size)
+                    guard original == copy else { throw StorageError("源文件内容已改变，保留源文件。") }
+                    position += Int64(size)
+                }
+            }
+            guard try checked(a).unchanged(from: first), try checked(b).unchanged(from: second) else {
+                throw StorageError("验证时文件发生变化，保留源项目。")
+            }
+        }
+        try compare(source, destination, depth: 0)
+    }
+
     static func transferItem(_ source: URL, into folder: URL, name: String, moving: Bool,
                              coordinator: NSFileCoordinator) throws -> URL {
         let node = try checked(source)
@@ -427,6 +466,7 @@ extension StorageIO {
             if moving {
                 do {
                     // Only remove the original after a fully verified copy has been committed.
+                    try verifyCopy(source, destination)
                     guard try checked(source).unchanged(from: node) else { throw StorageError("源项目已改变，未删除源项目。") }
                     try fm.removeItem(at: source)
                     coordinator.item(at: source, didMoveTo: destination)
@@ -807,6 +847,13 @@ final class FileStore {
             for entry in entries {
                 do { try deleteForever([entry]); done.append(entry.url) }
                 catch { failures.append(FileOperationFailure(url: entry.url, message: error.localizedDescription)) }
+            }
+            // A crash before moving the original can leave a durable journal without payload.
+            // Removing only such an empty box cannot delete the original user file.
+            for box in try FileManager.default.contentsOfDirectory(at: trashURL, includingPropertiesForKeys: nil, options: []) {
+                guard let pending = try? readEntry(box: box), !StorageIO.exists(pending.url) else { continue }
+                do { try removeEmptyBox(box) }
+                catch { failures.append(FileOperationFailure(url: box, message: error.localizedDescription)) }
             }
             if !failures.isEmpty { throw FileBatchError(operation: "清空回收站", completedURLs: done, failures: failures) }
         }

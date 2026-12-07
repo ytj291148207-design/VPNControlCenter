@@ -52,6 +52,7 @@ final class ArchiveService {
             let isDir = length < parts.count || directory
             if let old = nodes[name], old != isDir { throw StorageError("ZIP 中文件与文件夹路径冲突：\(name)") }
             nodes[name] = isDir
+            guard nodes.count <= maximumEntries else { throw StorageError("ZIP 包含超过 10,000 个文件或隐式目录。") }
         }
     }
 
@@ -173,6 +174,19 @@ final class ArchiveService {
         UInt32(u16(data, offset)) | UInt32(u16(data, offset + 2)) << 16
     }
 
+    private static func inspectExtra(_ fd: Int32, offset: Int64, count: Int) throws {
+        let bytes = try StorageIO.read(fd, offset: offset, count: count)
+        var index = 0
+        while index < bytes.count {
+            guard index + 4 <= bytes.count else { throw StorageError("ZIP 扩展字段被截断。") }
+            let identifier = u16(bytes, index), size = Int(u16(bytes, index + 2))
+            guard identifier != 1, index + 4 + size <= bytes.count else {
+                throw StorageError("ZIP64 扩展不受支持，或扩展字段无效。")
+            }
+            index += 4 + size
+        }
+    }
+
     /// ZIPFoundation's Sequence can silently end at an unreadable/encrypted central entry.
     /// Check the entire bounded central directory independently, then require an exact match
     /// during iteration. v1 deliberately rejects ZIP64, split, encrypted and trailing-data ZIPs.
@@ -219,12 +233,14 @@ final class ArchiveService {
             let commentLength = Int(Self.u16(header, 32))
             let localOffset = Int64(Self.u32(header, 42))
             guard flags & ~UInt16(0x080e) == 0, method == 0 || method == 8,
+                  Self.u16(header, 6) <= 20,
                   Self.u16(header, 34) == 0, nameLength > 0, nameLength <= 1024,
                   compressed != UInt64(UInt32.max), size <= Self.maximumFileBytes,
                   localOffset != Int64(UInt32.max), position + 46 + Int64(nameLength + extraLength + commentLength) <= endOffset,
                   localOffset + 30 <= centralOffset else {
                 throw StorageError("ZIP 条目加密、格式不支持、大小超限或偏移无效。")
             }
+            try Self.inspectExtra(fd, offset: position + 46 + Int64(nameLength), count: extraLength)
             let nameData = try StorageIO.read(fd, offset: position + 46, count: nameLength)
             let encoding = flags & 0x0800 != 0 ? String.Encoding.utf8 : Self.cp437
             guard let path = String(data: nameData, encoding: encoding) else { throw StorageError("ZIP 名称编码无效。") }
@@ -244,6 +260,7 @@ final class ArchiveService {
             total += size
             let local = try StorageIO.read(fd, offset: localOffset, count: 30)
             guard Self.u32(local, 0) == 0x04034b50, Self.u16(local, 6) == flags,
+                  Self.u16(local, 4) == Self.u16(header, 6),
                   Self.u16(local, 8) == method, Int(Self.u16(local, 26)) == nameLength else {
                 throw StorageError("ZIP 本地头与中央目录不一致。")
             }
@@ -252,6 +269,7 @@ final class ArchiveService {
             guard localName == nameData, dataOffset + Int64(compressed) <= centralOffset else {
                 throw StorageError("ZIP 条目名称不一致或数据越界。")
             }
+            try Self.inspectExtra(fd, offset: localOffset + 30 + Int64(nameLength), count: Int(Self.u16(local, 28)))
             if flags & 8 == 0 {
                 guard Self.u32(local, 14) == Self.u32(header, 16), Self.u32(local, 18) == UInt32(compressed),
                       Self.u32(local, 22) == UInt32(size) else { throw StorageError("ZIP 声明大小或校验值不一致。") }
