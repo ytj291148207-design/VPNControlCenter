@@ -11,6 +11,9 @@ NSString * const BCVRippleColorKey = @"rippleColor";
 NSString * const BCVGlyphSizeKey = @"glyphSize";
 NSString * const BCVGlyphOnColorKey = @"glyphOnColor";
 NSString * const BCVGlyphOffColorKey = @"glyphOffColor";
+NSString * const BCVVectorSizeKey = @"vectorSize";
+NSString * const BCVVectorOnColorKey = @"vectorOnColor";
+NSString * const BCVVectorOffColorKey = @"vectorOffColor";
 static CFStringRef const kBCVDarwinNotification = CFSTR("com.brkr1.tweaks.betterccvpn.appearance.changed");
 static NSObject *BCVLock;
 static NSDictionary<NSString *, id> *BCVCached;
@@ -19,18 +22,19 @@ static NSDictionary<NSString *, id> *BCVDefaults(void) {
     static NSDictionary *values;
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        values = @{BCVCometSizeKey:@1.0, BCVRippleSizeKey:@1.0, BCVGlyphSizeKey:@1.0,
+        values = @{BCVCometSizeKey:@1.0, BCVRippleSizeKey:@1.0, BCVGlyphSizeKey:@1.0, BCVVectorSizeKey:@1.0,
                    BCVCometColorKey:@"default", BCVRippleColorKey:@"default",
-                   BCVGlyphOnColorKey:@"default", BCVGlyphOffColorKey:@"default"};
+                   BCVGlyphOnColorKey:@"default", BCVGlyphOffColorKey:@"default",
+                   BCVVectorOnColorKey:@"default", BCVVectorOffColorKey:@"default"};
     });
     return values;
 }
 static BOOL BCVIsScaleKey(NSString *key) {
     return [key isEqualToString:BCVCometSizeKey] || [key isEqualToString:BCVRippleSizeKey]
-        || [key isEqualToString:BCVGlyphSizeKey];
+        || [key isEqualToString:BCVGlyphSizeKey] || [key isEqualToString:BCVVectorSizeKey];
 }
 static double BCVMaximumScale(NSString *key) {
-    return [key isEqualToString:BCVGlyphSizeKey] ? 1.5 : 2.0;
+    return ([key isEqualToString:BCVGlyphSizeKey] || [key isEqualToString:BCVVectorSizeKey]) ? 1.5 : 2.0;
 }
 static NSString *BCVCanonicalColor(id value) {
     if (![value isKindOfClass:NSString.class]) return nil;

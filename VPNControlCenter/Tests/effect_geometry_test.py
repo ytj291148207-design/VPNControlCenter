@@ -41,19 +41,23 @@ for formula in [
 for formula in [
     'CGFloat globeRadius = side * 0.209;',
     'CGFloat orbitRadius = side * kBCVOrbitRadiusRatio;',
-    '_globe.lineWidth = MAX(1.4, side * 0.028);',
+    'CGFloat globeLineWidth = MAX(1.4, side * 0.028);',
+    'CGFloat vectorLimit = MIN(MAX(0.0, orbitRadius - _orbitTrack.lineWidth - 0.5), safeRadius);',
+    'CGFloat vectorScale = MIN(_vectorSize, vectorLimit / (globeRadius + globeLineWidth * 0.5));',
+    'CGFloat vectorRadius = globeRadius * vectorScale;',
+    '_globe.lineWidth = globeLineWidth * vectorScale;',
     '_orbitTrack.lineWidth = MAX(kBCVOrbitMinLineWidth, side * kBCVOrbitLineWidthRatio);',
     'CGFloat safeRadius = BCVEffectSafeRadius(self.bounds);',
     'CGFloat cometRoom = MAX(0.0, safeRadius - orbitRadius);',
     'CGFloat cometScale = kBCVEffectSizeScale * _cometSize;',
-    'CGFloat rippleRadius = MIN(globeRadius + _globe.lineWidth * 0.75, safeRadius);',
+    'CGFloat rippleRadius = MIN(globeRadius + globeLineWidth * 0.75, safeRadius);',
     '_pulseRing.lineWidth = MIN(MAX(0.7, side * 0.017) * kBCVEffectSizeScale * _rippleSize, 2.0 * MAX(0.0, safeRadius - rippleRadius));',
     'CGFloat tailThickness = MIN(MAX(1.3, side * 0.038) * cometScale, 2.0 * cometRoom);',
     'CGFloat dotDiameter = MIN(MAX(2.3, side * 0.049) * cometScale, 2.0 * cometRoom);',
     'CGFloat coreDiameter = dotDiameter * 0.44;',
     'CGFloat haloSize = MIN(side * 0.154 * cometScale, cometRoom * M_SQRT2 / 1.28);',
     'CGFloat pngLimit = MIN(MAX(0.0, orbitRadius - _orbitTrack.lineWidth - 0.5), safeRadius * M_SQRT1_2);',
-    'CGFloat pngHalfSide = MIN((globeRadius + _globe.lineWidth * 0.5) * _glyphSize, pngLimit);',
+    'CGFloat pngHalfSide = MIN((globeRadius + globeLineWidth * 0.5) * _glyphSize, pngLimit);',
     '_customGlobeLayer.frame = CGRectMake(center.x - pngHalfSide, center.y - pngHalfSide, 2.0 * pngHalfSide, 2.0 * pngHalfSide);',
     '_customGlobeMask.frame = _customGlobeLayer.bounds;',
     'CGFloat rippleExtent = rippleRadius + _pulseRing.lineWidth * 0.5;',
@@ -61,13 +65,23 @@ for formula in [
     '((CABasicAnimation *)child).toValue = @(_rippleScale);',
 ]:
     wired(paths, formula)
-for cached, key in [('_cometSize', 'BCVCometSizeKey'), ('_rippleSize', 'BCVRippleSizeKey'), ('_glyphSize', 'BCVGlyphSizeKey')]:
+for cached, key in [('_cometSize', 'BCVCometSizeKey'), ('_rippleSize', 'BCVRippleSizeKey'),
+                    ('_glyphSize', 'BCVGlyphSizeKey'), ('_vectorSize', 'BCVVectorSizeKey')]:
     wired(cache, f'{cached} = [_appearanceValues[{key}] doubleValue];')
-for key in ['BCVCometColorKey', 'BCVRippleColorKey', 'BCVGlyphOnColorKey', 'BCVGlyphOffColorKey']:
+for key in ['BCVCometColorKey', 'BCVRippleColorKey', 'BCVGlyphOnColorKey', 'BCVGlyphOffColorKey',
+            'BCVVectorOnColorKey', 'BCVVectorOffColorKey']:
     assert key in cache
+for cached, key, fallback in [
+    ('_vectorOnColor', 'BCVVectorOnColorKey', '[UIColor colorWithRed:0.04 green:0.40 blue:0.98 alpha:1.0]'),
+    ('_vectorOffColor', 'BCVVectorOffColorKey', '[UIColor colorWithWhite:1.0 alpha:0.95]'),
+]:
+    wired(cache, f'{cached} = BCVAppearanceColor(_appearanceValues[{key}], {fallback});')
 assert 'BCVAppearanceValues()' in cache and '[values copy]' in cache
 assert '[self bcv_applyColorsAnimated:NO]' in cache and 'setDisableActions:YES' in cache
-for forbidden in ['_connected =', '_busy =', '_targetOn =', 'bcv_startSpin', 'bcv_startIdleOrbit', 'bcv_stop', 'bcv_applyPalette', 'reloadCustomGlyph', 'bcv_animateCometOpacity']:
+assert '[self bcv_updateCachedAppearance]' in section('- (void)bcv_commonInit {', '- (void)dealloc {')
+for forbidden in ['_connected =', '_busy =', '_targetOn =', '_animationToken',
+                  '_failureFeedbackActive', 'bcv_startSpin', 'bcv_startIdleOrbit',
+                  'bcv_stop', 'bcv_applyPalette', 'reloadCustomGlyph', 'bcv_animateCometOpacity']:
     assert forbidden not in cache + notify, forbidden
 assert 'isMainThread' in notify and 'dispatch_get_main_queue()' in notify
 for region in [paths, layout, colors, comet, pulse]:
@@ -75,6 +89,14 @@ for region in [paths, layout, colors, comet, pulse]:
     assert 'CFPreferences' not in region
 wired(colors, 'BOOL on = _connected;')
 wired(colors, 'UIColor *pngInk = on ? _glyphOnColor : _glyphOffColor;')
+wired(colors, 'UIColor *vectorInk = on ? _vectorOnColor : _vectorOffColor;')
+wired(colors, 'BCVSetLayerValue(_globe, @"strokeColor", BCVCGColor(vectorInk.CGColor), animated, 0.32);')
+wired(colors, 'BCVSetLayerValue(_globeFill, @"fillColor", BCVCGColor((on ? BCVColorWithRelativeAlpha(vectorInk, 0.10) : [UIColor clearColor]).CGColor), animated, 0.32);')
+wired(colors, 'UIColor *stateInk = on ? [UIColor colorWithRed:0.04 green:0.40 blue:0.98 alpha:1.0] : [UIColor colorWithWhite:1.0 alpha:0.95];')
+wired(colors, 'UIColor *ringColor = on ? [stateInk colorWithAlphaComponent:busy ? 0.85 : 0.52] : [[UIColor whiteColor] colorWithAlphaComponent:busy ? 0.62 : 0.36];')
+wired(colors, 'BCVSetLayerValue(_orbitTrack, @"strokeColor", BCVCGColor(ringColor.CGColor), animated, 0.28);')
+ring_palette = colors.split('UIColor *ringColor', 1)[1]
+assert 'vectorInk' not in ring_palette and 'pngInk' not in ring_palette
 assert '_targetOn' not in colors
 wired(pulse, 'scale.toValue = @(_rippleScale);')
 for region in [colors, pulse]:
@@ -93,7 +115,31 @@ assert '_customGlobeMask.contentsGravity = kCAGravityResizeAspect;' in source
 for start, end in [('- (void)setMotionEnabled:', '- (void)traitCollectionDidChange:'), ('- (void)didMoveToWindow {', '#pragma mark - 按压反馈')]:
     assert '[self bcv_reloadAppearanceIfNeeded]' in section(start, end)
 
-def geometry(tile, comet_size=1.0, ripple_size=1.0, glyph_size=1.0):
+# Assert the rendered paths, not merely a parallel arithmetic model, consume vectorRadius.
+for formula in [
+    'CGRect globeRect = CGRectMake(center.x - vectorRadius, center.y - vectorRadius, vectorRadius * 2.0, vectorRadius * 2.0);',
+    'CGRect meridianRect = CGRectMake(center.x - vectorRadius * 0.43, center.y - vectorRadius, vectorRadius * 0.86, vectorRadius * 2.0);',
+    'CGRect equatorRect = CGRectMake(center.x - vectorRadius, center.y - vectorRadius * 0.38, vectorRadius * 2.0, vectorRadius * 0.76);',
+    '[globePath appendPath:[UIBezierPath bezierPathWithOvalInRect:meridianRect]];',
+    '[globePath appendPath:[UIBezierPath bezierPathWithOvalInRect:equatorRect]];',
+    '_globe.path = globePath.CGPath;',
+    '_globeFill.path = [UIBezierPath bezierPathWithOvalInRect:globeRect].CGPath;',
+]:
+    wired(paths, formula)
+assert paths.count('_vectorSize') == 1 and paths.count('_globe.lineWidth') == 1
+assert paths.count('globeRadius') == 5  # declaration, limiter, vector body, ripple, PNG only
+assert paths.count('globeLineWidth') == 5  # no scaled stroke leaks into PNG/ripple
+assert 'vector' not in paths.split('CGFloat pngLimit', 1)[1]
+for forbidden in ['BCVAppearance', 'reloadCustomGlyph', 'FileManager', 'bcv_start',
+                  'bcv_stop', 'bcv_setCometAngle', '_connected =', '_busy =',
+                  '_targetOn =', 'removeAllAnimations', 'transform =']:
+    assert forbidden not in paths + layout, forbidden
+assert 'BCVVector' not in comet + pulse and '_vector' not in comet + pulse
+assert '_animationToken' not in paths + layout
+for fragment in ['_globe.transform', '_globeFill.transform', '_glyphView.transform']:
+    assert fragment not in source
+
+def geometry(tile, comet_size=1.0, ripple_size=1.0, glyph_size=1.0, vector_size=1.0):
     original = math.floor(tile * .72 + .5)
     diameter = 2 * ratio * original + max(minimum, line_ratio * original) + increase
     side = (diameter - minimum) / (2 * ratio)
@@ -105,6 +151,11 @@ def geometry(tile, comet_size=1.0, ripple_size=1.0, glyph_size=1.0):
     globe = side * .209
     line = max(1.4, side * .028)
     orbit_line = max(minimum, side * line_ratio)
+    vector_limit = min(max(0, orbit - orbit_line - .5), safe)
+    vector_scale = min(vector_size, vector_limit / (globe + line * .5))
+    vector_radius = globe * vector_scale
+    vector_line = line * vector_scale
+    vector_extent = vector_radius + vector_line * .5
     tail = min(max(1.3, side * .038) * scale * comet_size, 2 * room)
     dot = min(max(2.3, side * .049) * scale * comet_size, 2 * room)
     halo = min(side * .154 * scale * comet_size, room * math.sqrt(2) / 1.28)
@@ -120,6 +171,10 @@ def geometry(tile, comet_size=1.0, ripple_size=1.0, glyph_size=1.0):
 EPS = 1e-9
 comet_clamps = 0
 png_clamps = 0
+vector_clamps = 0
+isolation_keys = ['side', 'orbit', 'orbit_line', 'safe', 'room', 'globe', 'line',
+                  'png_limit', 'png', 'radius', 'stroke', 'extent', 'pulse_scale',
+                  'tail', 'dot', 'halo']
 for quarter in range(128, 513):  # 32...128pt, 0.25pt steps; NOT device coverage.
     tile = quarter / 4
     default = geometry(tile)
@@ -132,6 +187,9 @@ for quarter in range(128, 513):  # 32...128pt, 0.25pt steps; NOT device coverage
                        max(0, safe - default['orbit']) * math.sqrt(2) / 1.28))
     assert math.isclose(default['stroke'], max(.7, side * .017) * scale)
     assert math.isclose(default['png'], default['globe'] + default['line'] / 2)
+    assert default['vector_scale'] == 1.0
+    assert default['vector_radius'] == default['globe']
+    assert default['vector_line'] == default['line']
     old_extent = side * .209 + max(1.4, side * .028) * .75 + default['stroke'] / 2
     assert math.isclose(default['pulse_scale'], max(1, min(1.72 * scale, safe / old_extent)))
     previous = None
@@ -164,11 +222,47 @@ for quarter in range(128, 513):  # 32...128pt, 0.25pt steps; NOT device coverage
         assert png * math.sqrt(2) <= safe + EPS
         assert png * math.sqrt(2) * 1.05 + 4 <= tile / 2 - 1 + EPS
         assert g['orbit'] == default['orbit'] and g['globe'] == default['globe']
+    previous_vector = 0
+    for index in range(41):  # Vector independent 0.5...1.5, including endpoints/default.
+        size = .5 + index * .025
+        g = geometry(tile, vector_size=size)
+        vector_clamps += g['vector_scale'] < size - EPS
+        assert previous_vector <= g['vector_extent'] + EPS
+        previous_vector = g['vector_extent']
+        assert 0 < g['vector_scale'] <= size
+        # Full outline includes half the scaled stroke, not merely the oval centerline.
+        assert g['vector_extent'] <= g['orbit'] - g['orbit_line'] - .5 + EPS
+        assert g['vector_extent'] <= safe + EPS
+        assert g['vector_extent'] * 1.05 + 4 <= tile / 2 - 1 + EPS
+        assert math.isclose(g['vector_line'] / g['line'],
+                            g['vector_radius'] / g['globe'])
+        # Meridian/equator ellipses and un-stroked fill share the same capped body.
+        for x_factor, y_factor in [(1, 1), (.43, 1), (1, .38)]:
+            assert max(x_factor, y_factor) * g['vector_radius'] + g['vector_line'] / 2 <= g['vector_extent'] + EPS
+        for key in isolation_keys:
+            assert g[key] == default[key], (tile, size, key)
+        # Isolation also holds with the other three controls simultaneously at extremes.
+        for comet_size, ripple_size, glyph_size in [(.5, 2, 1.5), (2, .5, .5)]:
+            base = geometry(tile, comet_size, ripple_size, glyph_size)
+            adjusted = geometry(tile, comet_size, ripple_size, glyph_size, size)
+            for key in isolation_keys:
+                assert adjusted[key] == base[key], (tile, size, key)
+            for key in ['vector_radius', 'vector_line', 'vector_extent', 'vector_scale']:
+                assert adjusted[key] == g[key], (tile, size, key)
     # Arbitrary rectangular tiles use min(width,height); both axes inherit bounds.
     for width, height in [(tile, 128), (128, tile)]:
         assert safe * 1.05 + 4 <= min(width, height) / 2 - 1 + EPS
 
-assert comet_clamps > 0 and png_clamps > 0  # Limiters actually exercised.
+assert comet_clamps > 0 and png_clamps > 0 and vector_clamps > 0  # Limiters actually exercised.
+# Relative fill alpha is source-wired above: default ON remains .10, OFF remains clear.
+for selected_alpha in [0, .001, .1, .5, 1]:
+    on_alpha = selected_alpha * .10
+    off_alpha = 0
+    assert 0 <= on_alpha <= selected_alpha and off_alpha == 0
+    if selected_alpha == 0:
+        assert on_alpha == 0
+    if selected_alpha == 1:
+        assert on_alpha == .10
 print(json.dumps({
     'arithmetic_only': True, 'device_tested': False, 'core_animation_rendered': False,
     'source_formulas_verified': True, 'source_cache_and_palette_wiring_verified': True,
@@ -176,7 +270,14 @@ print(json.dumps({
     'effect_scale': scale, 'visible_orbit_diameter_delta_pt': increase,
     'default_3_0_1_geometry_preserved': True,
     'comet_ripple_slider_range': [.5, 2.0], 'glyph_slider_range': [.5, 1.5],
+    'vector_slider_range': [.5, 1.5], 'vector_default_3_1_geometry_preserved': True,
     'slider_step': .025, 'comet_ripple_cases': 385 * 61, 'png_cases': 385 * 41,
+    'vector_cases': 385 * 41, 'vector_mixed_isolation_cases': 385 * 41 * 2,
+    'vector_clamped_cases': vector_clamps,
+    'vector_stroke_orbit_and_tile_containment': True,
+    'vector_png_ripple_comet_orbit_geometry_isolation': True,
+    'vector_real_state_palette_and_orbit_ink_isolation': True,
+    'vector_transparent_alpha_preserved': True,
     'dot_clamped_cases': comet_clamps, 'png_clamped_cases': png_clamps,
     'halo_bounce': 1.28, 'press_rebound_bound': 1.05, 'shake_bound_pt': 4,
     'png_orbit_box_and_square_corner_containment': True,

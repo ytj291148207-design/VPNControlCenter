@@ -242,11 +242,14 @@ static BOOL BCVWriteGlyphNote(NSString *path, NSString *text, NSError **error) {
     CGFloat _cometSize;
     CGFloat _rippleSize;
     CGFloat _glyphSize;
+    CGFloat _vectorSize;
     CGFloat _rippleScale;
     UIColor *_cometColor;  // nil 表示保留 3.0.1 的蓝白渐变。
     UIColor *_rippleColor;
     UIColor *_glyphOnColor;
     UIColor *_glyphOffColor;
+    UIColor *_vectorOnColor;
+    UIColor *_vectorOffColor;
 }
 
 - (instancetype)initWithFrame:(CGRect)frame {
@@ -384,6 +387,7 @@ static BOOL BCVWriteGlyphNote(NSString *path, NSString *text, NSError **error) {
     _cometSize = [_appearanceValues[BCVCometSizeKey] doubleValue];
     _rippleSize = [_appearanceValues[BCVRippleSizeKey] doubleValue];
     _glyphSize = [_appearanceValues[BCVGlyphSizeKey] doubleValue];
+    _vectorSize = [_appearanceValues[BCVVectorSizeKey] doubleValue];
     NSString *comet = _appearanceValues[BCVCometColorKey];
     _cometColor = [comet isEqualToString:@"default"] ? nil
         : BCVAppearanceColor(comet, BCVAccentColor());
@@ -391,6 +395,10 @@ static BOOL BCVWriteGlyphNote(NSString *path, NSString *text, NSError **error) {
     _glyphOnColor = BCVAppearanceColor(_appearanceValues[BCVGlyphOnColorKey],
         [UIColor colorWithRed:0.04 green:0.40 blue:0.98 alpha:1.0]);
     _glyphOffColor = BCVAppearanceColor(_appearanceValues[BCVGlyphOffColorKey],
+        [UIColor colorWithWhite:1.0 alpha:0.95]);
+    _vectorOnColor = BCVAppearanceColor(_appearanceValues[BCVVectorOnColorKey],
+        [UIColor colorWithRed:0.04 green:0.40 blue:0.98 alpha:1.0]);
+    _vectorOffColor = BCVAppearanceColor(_appearanceValues[BCVVectorOffColorKey],
         [UIColor colorWithWhite:1.0 alpha:0.95]);
 
     [CATransaction begin];
@@ -530,26 +538,32 @@ static BOOL BCVWriteGlyphNote(NSString *path, NSString *text, NSError **error) {
     if (side <= 0.0) return;
     CGPoint center = CGPointMake(size.width / 2.0, size.height / 2.0);
 
+    // 3.1 的基准半径/描边专供 PNG、涟漪；矢量大小不影响它们的几何。
     CGFloat globeRadius = side * 0.209;
+    CGFloat globeLineWidth = MAX(1.4, side * 0.028);
     CGFloat orbitRadius = side * kBCVOrbitRadiusRatio;   // B：外圈细环，约 1.30×地球半径
 
-    _globe.lineWidth = MAX(1.4, side * 0.028);
     _orbitTrack.lineWidth = MAX(kBCVOrbitMinLineWidth, side * kBCVOrbitLineWidthRatio);  // 细环
     CGFloat safeRadius = BCVEffectSafeRadius(self.bounds);
+    // 含半描边的全半径同时受轨道内侧留白及 tile 安全圆限制；描边与主体同比例缩放。
+    CGFloat vectorLimit = MIN(MAX(0.0, orbitRadius - _orbitTrack.lineWidth - 0.5), safeRadius);
+    CGFloat vectorScale = MIN(_vectorSize, vectorLimit / (globeRadius + globeLineWidth * 0.5));
+    CGFloat vectorRadius = globeRadius * vectorScale;
+    _globe.lineWidth = globeLineWidth * vectorScale;
     CGFloat cometRoom = MAX(0.0, safeRadius - orbitRadius);
     CGFloat cometScale = kBCVEffectSizeScale * _cometSize;
-    CGFloat rippleRadius = MIN(globeRadius + _globe.lineWidth * 0.75, safeRadius);
+    CGFloat rippleRadius = MIN(globeRadius + globeLineWidth * 0.75, safeRadius);
     _pulseRing.lineWidth = MIN(MAX(0.7, side * 0.017) * kBCVEffectSizeScale * _rippleSize,
         2.0 * MAX(0.0, safeRadius - rippleRadius));
 
-    CGRect globeRect = CGRectMake(center.x - globeRadius, center.y - globeRadius,
-                                  globeRadius * 2.0, globeRadius * 2.0);
+    CGRect globeRect = CGRectMake(center.x - vectorRadius, center.y - vectorRadius,
+                                  vectorRadius * 2.0, vectorRadius * 2.0);
     UIBezierPath *globePath = [UIBezierPath bezierPathWithOvalInRect:globeRect];
-    CGRect meridianRect = CGRectMake(center.x - globeRadius * 0.43, center.y - globeRadius,
-                                     globeRadius * 0.86, globeRadius * 2.0);
+    CGRect meridianRect = CGRectMake(center.x - vectorRadius * 0.43, center.y - vectorRadius,
+                                     vectorRadius * 0.86, vectorRadius * 2.0);
     [globePath appendPath:[UIBezierPath bezierPathWithOvalInRect:meridianRect]];
-    CGRect equatorRect = CGRectMake(center.x - globeRadius, center.y - globeRadius * 0.38,
-                                    globeRadius * 2.0, globeRadius * 0.76);
+    CGRect equatorRect = CGRectMake(center.x - vectorRadius, center.y - vectorRadius * 0.38,
+                                    vectorRadius * 2.0, vectorRadius * 0.76);
     [globePath appendPath:[UIBezierPath bezierPathWithOvalInRect:equatorRect]];
 
     _globe.path = globePath.CGPath;
@@ -558,7 +572,7 @@ static BOOL BCVWriteGlyphNote(NSString *path, NSString *text, NSError **error) {
     // tile 安全圆同时限幅，避免大倍率、任意实心方图、抖动/回弹越界。
     CGFloat pngLimit = MIN(MAX(0.0, orbitRadius - _orbitTrack.lineWidth - 0.5),
         safeRadius * M_SQRT1_2);
-    CGFloat pngHalfSide = MIN((globeRadius + _globe.lineWidth * 0.5) * _glyphSize, pngLimit);
+    CGFloat pngHalfSide = MIN((globeRadius + globeLineWidth * 0.5) * _glyphSize, pngLimit);
     _customGlobeLayer.frame = CGRectMake(center.x - pngHalfSide, center.y - pngHalfSide,
         2.0 * pngHalfSide, 2.0 * pngHalfSide);
     // mask 使用本层局部 bounds，不拿父层 frame；横竖 PNG 均等比居中。
@@ -570,7 +584,7 @@ static BOOL BCVWriteGlyphNote(NSString *path, NSString *text, NSError **error) {
                    orbitRadius * 2.0, orbitRadius * 2.0)].CGPath;
     _orbitTrack.path = orbitPath;
 
-    // 涟漪从地球外沿扩散出去：路径以地球圆心为中心，
+    // 涟漪仍从 3.1 基准地球外沿扩散，不跟随独立矢量大小；路径以地球圆心为中心，
     // 同时必须给 layer 一个覆盖整个 glyph 的 bounds，
     // 否则 transform.scale 会绕 (0,0) 放大，光波会整体往右下漂。
     UIBezierPath *ripplePath = [UIBezierPath bezierPathWithOvalInRect:
@@ -667,7 +681,7 @@ static BOOL BCVWriteGlyphNote(NSString *path, NSString *text, NSError **error) {
     }
     _connected = connected;
     if (_busy) {
-        // 连接过程中也只按真实状态选择 PNG ON/OFF 颜色，不等 targetOn 或 finish。
+        // 连接过程中也只按真实状态选择矢量/PNG ON/OFF 颜色，不等 targetOn 或 finish。
         [self bcv_applyColorsAnimated:animated];
         return;
     }
@@ -772,21 +786,22 @@ static BOOL BCVWriteGlyphNote(NSString *path, NSString *text, NSError **error) {
 
     // 状态仅改变图形配色，不改变透明背景或叠加连接态 overlay。
 
-    // 这里只画地球：未连接白色，连上蓝色；连接中临时出现彗星。
-    UIColor *ink = on
+    // 轨道始终使用原始状态色；矢量/PNG 自定义色及 alpha 不得污染常驻外圈。
+    UIColor *stateInk = on
         ? [UIColor colorWithRed:0.04 green:0.40 blue:0.98 alpha:1.0]
         : [UIColor colorWithWhite:1.0 alpha:0.95];
+    UIColor *vectorInk = on ? _vectorOnColor : _vectorOffColor;
     UIColor *pngInk = on ? _glyphOnColor : _glyphOffColor;
 
-    BCVSetLayerValue(_globe, @"strokeColor", BCVCGColor(ink.CGColor), animated, 0.32);
+    BCVSetLayerValue(_globe, @"strokeColor", BCVCGColor(vectorInk.CGColor), animated, 0.32);
     BCVSetLayerValue(_customGlobeLayer, @"backgroundColor", BCVCGColor(pngInk.CGColor), animated, 0.32);
     BCVSetLayerValue(_globeFill, @"fillColor",
-                     BCVCGColor((on ? [ink colorWithAlphaComponent:0.10] : [UIColor clearColor]).CGColor),
+                     BCVCGColor((on ? BCVColorWithRelativeAlpha(vectorInk, 0.10) : [UIColor clearColor]).CGColor),
                      animated, 0.32);
     // B 方案：外圈细环常驻。未连接白色淡环，连上后跟随地球变蓝并稍微提亮；
     // 连接中再亮一档，作为彗星轨道的底环。
     UIColor *ringColor = on
-        ? [ink colorWithAlphaComponent:busy ? 0.85 : 0.52]
+        ? [stateInk colorWithAlphaComponent:busy ? 0.85 : 0.52]
         : [[UIColor whiteColor] colorWithAlphaComponent:busy ? 0.62 : 0.36];
     BCVSetLayerValue(_orbitTrack, @"strokeColor", BCVCGColor(ringColor.CGColor), animated, 0.28);
     BCVSetLayerValue(_orbitTrack, @"opacity", @1.0, animated, 0.20);

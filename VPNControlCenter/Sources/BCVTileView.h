@@ -4,7 +4,8 @@ NS_ASSUME_NONNULL_BEGIN
 
 // 收起磁贴及展开头部均可复用。默认以 CAShapeLayer 绘制；
 // 可选 CustomGlyph.png 以 alpha 轮廓替换地球主体，默认未连接白色、已连接蓝色；
-// PNG 大小/实际 ON/OFF 色独立可调，矢量地球和固定外圈不受影响。
+// PNG 与默认矢量地球各有独立大小/实际 ON/OFF 色，互不影响；
+// 只改变地球主体（矢量含经纬线/填充/描边），固定外圈/彗星/涟漪保持原几何和配色。
 // 彗星、涟漪使用缓存外观快照；调整外观不改变 VPN 状态或重启轨道动画。
 // Reduce Motion 保留原策略：不播放成功涟漪，外观设置不强制恢复动画。
 @interface BCVTileView : UIView

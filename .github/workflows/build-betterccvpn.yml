@@ -1,8 +1,8 @@
-name: Build VPN 3.1 appearance settings
+name: Build VPN 3.2 appearance settings
 
 on:
   push:
-    branches: [vpn-3.1-appearance-settings]
+    branches: [vpn-3.2-vector-theme]
     paths:
       - 'VPNControlCenter/**'
       - '.github/workflows/build-betterccvpn.yml'
@@ -62,7 +62,7 @@ jobs:
           test -s "$THEOS/sdks/iPhoneOS16.5.sdk/System/Library/PrivateFrameworks/Preferences.framework/Preferences.tbd"
           make package THEOS_PACKAGE_SCHEME=rootless FINALPACKAGE=1
           mkdir -p dist
-          cp packages/*.deb "dist/VPN切换_3.1_Rootless.deb"
+          cp packages/*.deb "dist/VPN切换_3.2_Rootless.deb"
           MODULE=.theos/obj/BetterCCVPN.bundle/BetterCCVPN
           test -x "$MODULE"
           lipo "$MODULE" -verify_arch arm64 arm64e
@@ -73,7 +73,7 @@ jobs:
           set -euo pipefail
           export PATH="$THEOS/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
           cd VPNControlCenter
-          bash roothide-repack.sh "dist/VPN切换_3.1_Rootless.deb" "dist/VPN切换_3.1_RootHide.deb"
+          bash roothide-repack.sh "dist/VPN切换_3.2_Rootless.deb" "dist/VPN切换_3.2_RootHide.deb"
 
       - name: Validate final packages and source invariants
         run: |
@@ -89,7 +89,7 @@ jobs:
           import pathlib, zipfile
           root=pathlib.Path('.')
           project=root/'VPNControlCenter'
-          out=project/'dist/VPN切换_3.1_Source.zip'
+          out=project/'dist/VPN切换_3.2_Source.zip'
           with zipfile.ZipFile(out,'w',zipfile.ZIP_DEFLATED) as z:
               for p in sorted(project.rglob('*')):
                   rel=p.relative_to(project)
@@ -101,7 +101,7 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: VPN-3.1-appearance-settings-${{ github.run_number }}
+          name: VPN-3.2-appearance-settings-${{ github.run_number }}
           path: VPNControlCenter/dist/*
           if-no-files-found: error
           retention-days: 30

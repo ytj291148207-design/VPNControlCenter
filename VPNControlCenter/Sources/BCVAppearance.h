@@ -11,7 +11,10 @@ FOUNDATION_EXPORT NSString * const BCVRippleColorKey;
 FOUNDATION_EXPORT NSString * const BCVGlyphSizeKey;
 FOUNDATION_EXPORT NSString * const BCVGlyphOnColorKey;
 FOUNDATION_EXPORT NSString * const BCVGlyphOffColorKey;
-// Scales: comet/ripple 0.5...2.0, PNG glyph 0.5...1.5, default 1.0.
+FOUNDATION_EXPORT NSString * const BCVVectorSizeKey;
+FOUNDATION_EXPORT NSString * const BCVVectorOnColorKey;
+FOUNDATION_EXPORT NSString * const BCVVectorOffColorKey;
+// Scales: comet/ripple 0.5...2.0, PNG/vector globe 0.5...1.5, default 1.0.
 // Colors: "default", #RRGGBB or #RRGGBBAA. Values are sanitized immutable snapshots.
 FOUNDATION_EXPORT NSDictionary<NSString *, id> *BCVAppearanceValues(void);
 // Reload when shown; a Darwin notification also reloads and posts the local notification on main.

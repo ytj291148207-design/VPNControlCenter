@@ -34,11 +34,15 @@ def macho(path):
                 signature=verify_embedded_signature(b,co,cn)
             pos+=cs
         assert b'_customGlobeMask\0' in b, 'Compiled custom-glyph alpha mask is missing'
+        for ivar in (b'_vectorSize\0', b'_vectorOnColor\0', b'_vectorOffColor\0'):
+            assert ivar in b, 'Compiled independent vector appearance is missing'
         assert pos==32+cmdsize
         assert 0x1d in commands,'Missing ad-hoc signature'
         if sub&0xffffff==2:assert 0x80000034 in commands,'arm64e requires chained fixups'
         assert minimum is not None and minimum<=0x0f0000,'Unexpected deployment version above iOS 15'
-        for name in (b'BCVModule',b'BCVContentViewController',b'BCVTileView',b'BCVCompactButtonController',b'BCVAppearanceSettingsController'):
+        for name in (b'BCVModule',b'BCVContentViewController',b'BCVTileView',b'BCVCompactButtonController',
+                     b'BCVAppearanceSettingsController',b'BCVAppearanceCell',b'BCVAppearanceSectionView',
+                     b'BCVAppearanceSliderCell',b'BCVAppearanceColorCell',b'BCVAppearanceTableAdapter'):
             assert name in classstrings,'Missing class '+name.decode()
         assert '/System/Library/PrivateFrameworks/Preferences.framework/Preferences' in dependencies, 'Missing explicit Preferences linkage'
         assert all(d.startswith(('/System/Library/', '/usr/lib/')) for d in dependencies), dependencies
@@ -52,19 +56,19 @@ def png(path):
 
 notes=[]
 for scheme,prefix,arch in [('Rootless','var/jb','iphoneos-arm64'),('RootHide','','iphoneos-arm64e')]:
-    path=DIST/f'VPN切换_3.1_{scheme}.deb';assert path.is_file(),path
+    path=DIST/f'VPN切换_3.2_{scheme}.deb';assert path.is_file(),path
     fields=subprocess.check_output(['dpkg-deb','-f',str(path),'Package','Version','Architecture','Icon','Description'],text=True)
     metadata=dict(line.split(': ',1) for line in fields.splitlines() if ': ' in line)
     icon_url='https://raw.githubusercontent.com/ytj291148207-design/VPNControlCenter/vpn-3.0-sileo-icon/VPNControlCenter/Resources/IconSquare.png'
     description=next(line.removeprefix('Description: ') for line in (ROOT/'control').read_text().splitlines() if line.startswith('Description: '))
-    assert metadata=={'Package':'com.brkr1.tweaks.betterccvpn','Version':'3.1',
+    assert metadata=={'Package':'com.brkr1.tweaks.betterccvpn','Version':'3.2',
                       'Architecture':arch,'Icon':icon_url,'Description':description},metadata
     with tempfile.TemporaryDirectory() as tmp:
         subprocess.run(['dpkg-deb','-x',str(path),tmp],check=True)
         bundle=pathlib.Path(tmp)/prefix/'Library/ControlCenter/Bundles/BetterCCVPN.bundle'
         assert bundle.is_dir(),bundle
         info=plistlib.loads((bundle/'Info.plist').read_bytes())
-        for key,value in {'CFBundleName':'VPN切换','CFBundleExecutable':'BetterCCVPN','NSPrincipalClass':'BCVModule','CFBundleShortVersionString':'3.1','CFBundleVersion':'32','MinimumOSVersion':'15.0','CCSPreferencesRootListController':'BCVAppearanceSettingsController'}.items():assert info.get(key)==value,(key,info.get(key))
+        for key,value in {'CFBundleName':'VPN切换','CFBundleExecutable':'BetterCCVPN','NSPrincipalClass':'BCVModule','CFBundleShortVersionString':'3.2','CFBundleVersion':'33','MinimumOSVersion':'15.0','CCSPreferencesRootListController':'BCVAppearanceSettingsController'}.items():assert info.get(key)==value,(key,info.get(key))
         assert info['CCSModuleSize']['Portrait']=={'Width':1,'Height':1}
         icons=['Icon.png','Icon@2x.png','Icon@3x.png','IconSquare.png','SettingsIcon.png','SettingsIcon@2x.png','SettingsIcon@3x.png']
         imageinfo={name:png(bundle/name) for name in icons}
