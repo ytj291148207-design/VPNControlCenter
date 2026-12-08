@@ -1,5 +1,6 @@
 #import "BCVTileView.h"
 #import "BCVTheme.h"
+#import "BCVAppearance.h"
 #import <QuartzCore/QuartzCore.h>
 #import <math.h>
 #import <string.h>
@@ -44,8 +45,16 @@ static id BCVCGColor(CGColorRef color) {
     return (__bridge id)color;
 }
 
+// 保留自定义 #RRGGBBAA 的 alpha，再乘组件渐变的相对强度。
+static UIColor *BCVColorWithRelativeAlpha(UIColor *color, CGFloat alpha) {
+    return [color colorWithAlphaComponent:CGColorGetAlpha(color.CGColor) * alpha];
+}
+
 static void BCVSetLayerValue(CALayer *layer, NSString *keyPath, id value,
                              BOOL animated, CFTimeInterval duration) {
+    BOOL shouldAnimate = animated && BCVAnimationsAllowed();
+    // 即时外观更新必须同时移除旧的显式颜色动画，否则 presentation 会暂时盖住新值。
+    if (!shouldAnimate) [layer removeAnimationForKey:keyPath];
     id oldValue = nil;
     @try { oldValue = [layer valueForKeyPath:keyPath]; } @catch (NSException *exception) {}
     [CATransaction begin];
@@ -53,7 +62,7 @@ static void BCVSetLayerValue(CALayer *layer, NSString *keyPath, id value,
     @try { [layer setValue:value forKeyPath:keyPath]; } @catch (NSException *exception) {}
     [CATransaction commit];
 
-    if (!animated || !oldValue || !BCVAnimationsAllowed()) return;
+    if (!shouldAnimate || !oldValue) return;
     CABasicAnimation *animation = [CABasicAnimation animationWithKeyPath:keyPath];
     animation.fromValue = oldValue;
     animation.toValue = value;
@@ -224,7 +233,20 @@ static BOOL BCVWriteGlyphNote(NSString *path, NSString *text, NSError **error) {
     CALayer *_headCore;
 
     CGSize _lastGlyphSize;
+    CGSize _lastTileSize;
     NSUInteger _animationToken;
+    BOOL _failureFeedbackActive;
+
+    // 只在初始化、恢复显示及外观通知中更新；布局和逐帧动画不读偏好。
+    NSDictionary<NSString *, id> *_appearanceValues;
+    CGFloat _cometSize;
+    CGFloat _rippleSize;
+    CGFloat _glyphSize;
+    CGFloat _rippleScale;
+    UIColor *_cometColor;  // nil 表示保留 3.0.1 的蓝白渐变。
+    UIColor *_rippleColor;
+    UIColor *_glyphOnColor;
+    UIColor *_glyphOffColor;
 }
 
 - (instancetype)initWithFrame:(CGRect)frame {
@@ -289,7 +311,7 @@ static BOOL BCVWriteGlyphNote(NSString *path, NSString *text, NSError **error) {
     _globe.lineJoin = kCALineJoinRound;
     [_glyphView.layer addSublayer:_globe];
 
-    // PNG 仅提供 alpha 轮廓；颜色与矢量共用同一份 ink，未连接白色、已连接蓝色。
+    // PNG 仅提供 alpha 轮廓；独立配色只跟随实际连接态，不跟随目标态。
     // 使用 GPU mask，不在切换 / 动画帧中重读或重新生成染色位图。
     _customGlobeLayer = [CALayer layer];
     _customGlobeLayer.hidden = YES;
@@ -340,9 +362,56 @@ static BOOL BCVWriteGlyphNote(NSString *path, NSString *text, NSError **error) {
     _headCore.cornerRadius = 0.75;
     [_cometLayer addSublayer:_headCore];
 
+    [self bcv_updateCachedAppearance];
+    [[NSNotificationCenter defaultCenter] addObserver:self selector:@selector(bcv_appearanceDidChange:)
+        name:BCVAppearanceDidChangeNotification object:nil];
     [self reloadCustomGlyphIfNeeded];
     [self bcv_applyPaletteAnimated:NO];
     [self setNeedsLayout];
+}
+
+- (void)dealloc {
+    [[NSNotificationCenter defaultCenter] removeObserver:self
+        name:BCVAppearanceDidChangeNotification object:nil];
+}
+
+#pragma mark - 外观快照（只在主线程接入，不改变 VPN 状态或轨道相位）
+
+- (void)bcv_updateCachedAppearance {
+    NSDictionary<NSString *, id> *values = BCVAppearanceValues();
+    if ([_appearanceValues isEqualToDictionary:values]) return;
+    _appearanceValues = [values copy];
+    _cometSize = [_appearanceValues[BCVCometSizeKey] doubleValue];
+    _rippleSize = [_appearanceValues[BCVRippleSizeKey] doubleValue];
+    _glyphSize = [_appearanceValues[BCVGlyphSizeKey] doubleValue];
+    NSString *comet = _appearanceValues[BCVCometColorKey];
+    _cometColor = [comet isEqualToString:@"default"] ? nil
+        : BCVAppearanceColor(comet, BCVAccentColor());
+    _rippleColor = BCVAppearanceColor(_appearanceValues[BCVRippleColorKey], BCVAccentBrightColor());
+    _glyphOnColor = BCVAppearanceColor(_appearanceValues[BCVGlyphOnColorKey],
+        [UIColor colorWithRed:0.04 green:0.40 blue:0.98 alpha:1.0]);
+    _glyphOffColor = BCVAppearanceColor(_appearanceValues[BCVGlyphOffColorKey],
+        [UIColor colorWithWhite:1.0 alpha:0.95]);
+
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    [self bcv_rebuildPaths];
+    [self bcv_applyColorsAnimated:NO];
+    [CATransaction commit];
+}
+
+- (void)bcv_reloadAppearanceIfNeeded {
+    BCVAppearanceReload();
+    [self bcv_updateCachedAppearance];
+}
+
+- (void)bcv_appearanceDidChange:(NSNotification *)notification {
+    (void)notification;
+    if (![NSThread isMainThread]) {
+        dispatch_async(dispatch_get_main_queue(), ^{ [self bcv_updateCachedAppearance]; });
+        return;
+    }
+    [self bcv_updateCachedAppearance];
 }
 
 #pragma mark - 可选地球素材
@@ -400,7 +469,8 @@ static BOOL BCVWriteGlyphNote(NSString *path, NSString *text, NSError **error) {
              "读取顺序：/var/mobile/Library → /private/var/mobile/Library → 宿主 NSUserDomain Library → 模块 bundle。\n"
              "/var 和 /private/var 通常是同一映射；以状态文件的实际探测结果为准。\n"
              "不要在随机 .jbroot 或 /var/jb 目录寻找/创建用户素材。\n"
-             "显示规则：PNG 仅取透明轮廓，未连接白色、确认已连接后蓝色；忽略原 RGB，保留 alpha。\n"
+             "显示规则：PNG 仅取透明轮廓，忽略原 RGB，保留 alpha；设置可独立调整大小/实际 ON 与 OFF 色。\n"
+             "默认未连接白色、确认已连接后蓝色；连接中按实际状态而非目标状态选色。\n"
              "限制：普通文件（非符号链接），最多 4 MiB，每边 1–2048 px；建议 512 或 1024 px。\n"
              "不必改权限为 777；需 SpringBoard 用户可读，目录可遍历。\n"
              "完整文件原子替换后，关闭再打开控制中心。缺失/坏图尝试后备，再回退默认矢量。\n"
@@ -444,8 +514,11 @@ static BOOL BCVWriteGlyphNote(NSString *path, NSString *text, NSError **error) {
     _glyphView.bounds = CGRectMake(0, 0, glyphSide, glyphSide);
     _glyphView.center = CGPointMake(CGRectGetMidX(_pressView.bounds), CGRectGetMidY(_pressView.bounds));
 
-    if (!CGSizeEqualToSize(_lastGlyphSize, _glyphView.bounds.size)) {
+    // glyphSide 含 round；tile 边界可变而 glyph 尺寸不变，安全限幅仍须重算。
+    if (!CGSizeEqualToSize(_lastGlyphSize, _glyphView.bounds.size)
+        || !CGSizeEqualToSize(_lastTileSize, bounds.size)) {
         _lastGlyphSize = _glyphView.bounds.size;
+        _lastTileSize = bounds.size;
         [self bcv_rebuildPaths];
     }
     [CATransaction commit];
@@ -462,7 +535,12 @@ static BOOL BCVWriteGlyphNote(NSString *path, NSString *text, NSError **error) {
 
     _globe.lineWidth = MAX(1.4, side * 0.028);
     _orbitTrack.lineWidth = MAX(kBCVOrbitMinLineWidth, side * kBCVOrbitLineWidthRatio);  // 细环
-    _pulseRing.lineWidth = MAX(0.7, side * 0.017) * kBCVEffectSizeScale;
+    CGFloat safeRadius = BCVEffectSafeRadius(self.bounds);
+    CGFloat cometRoom = MAX(0.0, safeRadius - orbitRadius);
+    CGFloat cometScale = kBCVEffectSizeScale * _cometSize;
+    CGFloat rippleRadius = MIN(globeRadius + _globe.lineWidth * 0.75, safeRadius);
+    _pulseRing.lineWidth = MIN(MAX(0.7, side * 0.017) * kBCVEffectSizeScale * _rippleSize,
+        2.0 * MAX(0.0, safeRadius - rippleRadius));
 
     CGRect globeRect = CGRectMake(center.x - globeRadius, center.y - globeRadius,
                                   globeRadius * 2.0, globeRadius * 2.0);
@@ -476,8 +554,13 @@ static BOOL BCVWriteGlyphNote(NSString *path, NSString *text, NSError **error) {
 
     _globe.path = globePath.CGPath;
     _globeFill.path = [UIBezierPath bezierPathWithOvalInRect:globeRect].CGPath;
-    // 覆盖原矢量地球含描边的外接框；等比完整显示，不裁剪、不把 PNG 铺到外圈。
-    _customGlobeLayer.frame = CGRectInset(globeRect, -_globe.lineWidth * 0.5, -_globe.lineWidth * 0.5);
+    // 仅 PNG 围绕原中心缩放。保持默认外接框；固定轨道内侧包围框及
+    // tile 安全圆同时限幅，避免大倍率、任意实心方图、抖动/回弹越界。
+    CGFloat pngLimit = MIN(MAX(0.0, orbitRadius - _orbitTrack.lineWidth - 0.5),
+        safeRadius * M_SQRT1_2);
+    CGFloat pngHalfSide = MIN((globeRadius + _globe.lineWidth * 0.5) * _glyphSize, pngLimit);
+    _customGlobeLayer.frame = CGRectMake(center.x - pngHalfSide, center.y - pngHalfSide,
+        2.0 * pngHalfSide, 2.0 * pngHalfSide);
     // mask 使用本层局部 bounds，不拿父层 frame；横竖 PNG 均等比居中。
     _customGlobeMask.frame = _customGlobeLayer.bounds;
 
@@ -490,7 +573,6 @@ static BOOL BCVWriteGlyphNote(NSString *path, NSString *text, NSError **error) {
     // 涟漪从地球外沿扩散出去：路径以地球圆心为中心，
     // 同时必须给 layer 一个覆盖整个 glyph 的 bounds，
     // 否则 transform.scale 会绕 (0,0) 放大，光波会整体往右下漂。
-    CGFloat rippleRadius = globeRadius + _globe.lineWidth * 0.75;
     UIBezierPath *ripplePath = [UIBezierPath bezierPathWithOvalInRect:
         CGRectMake(center.x - rippleRadius, center.y - rippleRadius,
                    rippleRadius * 2.0, rippleRadius * 2.0)];
@@ -500,7 +582,7 @@ static BOOL BCVWriteGlyphNote(NSString *path, NSString *text, NSError **error) {
 
     // 尾巴：从 -tailSpan 到 0（头部在 3 点钟方向），由 cometLayer 整体旋转。
     // 做一个“头粗尾尖”的水滴形，而不是等宽圆弧——等宽弧看起来像进度环。
-    CGFloat tailThickness = MAX(1.3, side * 0.038) * kBCVEffectSizeScale;
+    CGFloat tailThickness = MIN(MAX(1.3, side * 0.038) * cometScale, 2.0 * cometRoom);
     UIBezierPath *tailPath = [UIBezierPath bezierPath];
     const NSInteger tailSteps = 64;
     for (NSInteger i = 0; i <= tailSteps; i++) {
@@ -535,12 +617,11 @@ static BOOL BCVWriteGlyphNote(NSString *path, NSString *text, NSError **error) {
 
     CGPoint head = CGPointMake(center.x + orbitRadius, center.y);
     // 柔光是方形图层，按最远角而非仅半边估算，并计入成功时 1.28× 弹跳。
-    CGFloat haloSize = MIN(side * 0.154 * kBCVEffectSizeScale,
-        MAX(0.0, BCVEffectSafeRadius(self.bounds) - orbitRadius) * M_SQRT2 / 1.28);
+    CGFloat haloSize = MIN(side * 0.154 * cometScale, cometRoom * M_SQRT2 / 1.28);
     _headHalo.bounds = CGRectMake(0, 0, haloSize, haloSize);
     _headHalo.position = head;
 
-    CGFloat dotDiameter = MAX(2.3, side * 0.049) * kBCVEffectSizeScale;
+    CGFloat dotDiameter = MIN(MAX(2.3, side * 0.049) * cometScale, 2.0 * cometRoom);
     _headDot.bounds = CGRectMake(0, 0, dotDiameter, dotDiameter);
     _headDot.position = head;
     _headDot.cornerRadius = dotDiameter / 2.0;
@@ -552,6 +633,26 @@ static BOOL BCVWriteGlyphNote(NSString *path, NSString *text, NSError **error) {
 
     _cometLayer.bounds = CGRectMake(0, 0, size.width, size.height);
     _cometLayer.position = center;
+
+    CGFloat rippleExtent = rippleRadius + _pulseRing.lineWidth * 0.5;
+    _rippleScale = rippleExtent > 0.0 ? MAX(1.0, MIN(1.72 * kBCVEffectSizeScale * _rippleSize,
+        safeRadius / rippleExtent)) : 1.0;
+    // 正在播放时只改终值，保留原 beginTime/duration；不重启成功反馈。
+    CAAnimationGroup *pulse = (CAAnimationGroup *)[_pulseRing animationForKey:@"pulse"];
+    if ([pulse isKindOfClass:[CAAnimationGroup class]]) {
+        CAAnimationGroup *updated = [pulse copy];
+        NSMutableArray<CAAnimation *> *animations = [NSMutableArray array];
+        for (CAAnimation *animation in pulse.animations) {
+            CAAnimation *child = [animation copy];
+            if ([child isKindOfClass:[CABasicAnimation class]]
+                && [((CABasicAnimation *)child).keyPath isEqualToString:@"transform.scale"]) {
+                ((CABasicAnimation *)child).toValue = @(_rippleScale);
+            }
+            [animations addObject:child];
+        }
+        updated.animations = animations;
+        [_pulseRing addAnimation:updated forKey:@"pulse"];
+    }
 
     // 只更新几何，不重设彗星角度/重启动画。大小切换时继承现有 spin/settle 相位。
 }
@@ -565,7 +666,11 @@ static BOOL BCVWriteGlyphNote(NSString *path, NSString *text, NSError **error) {
         return;
     }
     _connected = connected;
-    if (_busy) return;
+    if (_busy) {
+        // 连接过程中也只按真实状态选择 PNG ON/OFF 颜色，不等 targetOn 或 finish。
+        [self bcv_applyColorsAnimated:animated];
+        return;
+    }
 
     [self bcv_applyPaletteAnimated:animated];
     if (connected) {
@@ -579,6 +684,7 @@ static BOOL BCVWriteGlyphNote(NSString *path, NSString *text, NSError **error) {
 
 - (void)setBusy:(BOOL)busy targetingOn:(BOOL)targetOn {
     if (busy) {
+        _failureFeedbackActive = NO;
         _busy = YES;
         _targetOn = targetOn;
         [self bcv_stopSettle];
@@ -594,6 +700,7 @@ static BOOL BCVWriteGlyphNote(NSString *path, NSString *text, NSError **error) {
 }
 
 - (void)finishBusyWithConnected:(BOOL)connected success:(BOOL)success {
+    _failureFeedbackActive = NO;
     _busy = NO;
     _connected = connected;
     NSUInteger token = ++_animationToken;
@@ -622,6 +729,7 @@ static BOOL BCVWriteGlyphNote(NSString *path, NSString *text, NSError **error) {
 
 - (void)playFailure {
     NSUInteger token = ++_animationToken;
+    _failureFeedbackActive = YES;
     UIColor *danger = BCVDangerColor();
     [self bcv_stopOrbitAnimations];
 
@@ -630,18 +738,7 @@ static BOOL BCVWriteGlyphNote(NSString *path, NSString *text, NSError **error) {
     _cometLayer.opacity = 1.0;
     [CATransaction commit];
 
-    BCVSetLayerValue(_headDot, @"backgroundColor", BCVCGColor(danger.CGColor), YES, 0.12);
-    BCVSetLayerValue(_headHalo, @"colors", @[
-        (id)[danger colorWithAlphaComponent:0.55].CGColor,
-        (id)[danger colorWithAlphaComponent:0.18].CGColor,
-        (id)[danger colorWithAlphaComponent:0.0].CGColor,
-    ], YES, 0.12);
-    BCVSetLayerValue(_tailGradient, @"colors", @[
-        (id)[danger colorWithAlphaComponent:0.0].CGColor,
-        (id)[danger colorWithAlphaComponent:0.10].CGColor,
-        (id)[danger colorWithAlphaComponent:0.70].CGColor,
-        (id)danger.CGColor,
-    ], YES, 0.12);
+    [self bcv_applyCometColorsAnimated:YES];
     BCVSetLayerValue(self.layer, @"borderColor",
                      BCVCGColor([danger colorWithAlphaComponent:0.32].CGColor), YES, 0.12);
 
@@ -654,6 +751,7 @@ static BOOL BCVWriteGlyphNote(NSString *path, NSString *text, NSError **error) {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.55 * NSEC_PER_SEC)),
                    dispatch_get_main_queue(), ^{
         if (token != self->_animationToken) return;
+        self->_failureFeedbackActive = NO;
         [self bcv_applyPaletteAnimated:YES];
         [self bcv_updateAccessibility];
     });
@@ -662,6 +760,13 @@ static BOOL BCVWriteGlyphNote(NSString *path, NSString *text, NSError **error) {
 #pragma mark - 配色
 
 - (void)bcv_applyPaletteAnimated:(BOOL)animated {
+    [self bcv_applyColorsAnimated:animated];
+    [self bcv_animateCometOpacity:_busy ? 1.0 : 0.0];
+    BCVSetLayerValue(_headHalo, @"opacity", @(_busy ? 0.95 : 0.0), animated, 0.32);
+}
+
+// 独立于显隐/转动状态；实时外观通知只调用这里，不触发 spin、settle 或 opacity。
+- (void)bcv_applyColorsAnimated:(BOOL)animated {
     BOOL on = _connected;
     BOOL busy = _busy;
 
@@ -671,11 +776,10 @@ static BOOL BCVWriteGlyphNote(NSString *path, NSString *text, NSError **error) {
     UIColor *ink = on
         ? [UIColor colorWithRed:0.04 green:0.40 blue:0.98 alpha:1.0]
         : [UIColor colorWithWhite:1.0 alpha:0.95];
-    UIColor *accent = BCVAccentColor();
-    UIColor *bright = [UIColor colorWithRed:0.38 green:0.70 blue:1.0 alpha:1.0];
+    UIColor *pngInk = on ? _glyphOnColor : _glyphOffColor;
 
     BCVSetLayerValue(_globe, @"strokeColor", BCVCGColor(ink.CGColor), animated, 0.32);
-    BCVSetLayerValue(_customGlobeLayer, @"backgroundColor", BCVCGColor(ink.CGColor), animated, 0.32);
+    BCVSetLayerValue(_customGlobeLayer, @"backgroundColor", BCVCGColor(pngInk.CGColor), animated, 0.32);
     BCVSetLayerValue(_globeFill, @"fillColor",
                      BCVCGColor((on ? [ink colorWithAlphaComponent:0.10] : [UIColor clearColor]).CGColor),
                      animated, 0.32);
@@ -687,21 +791,45 @@ static BOOL BCVWriteGlyphNote(NSString *path, NSString *text, NSError **error) {
     BCVSetLayerValue(_orbitTrack, @"strokeColor", BCVCGColor(ringColor.CGColor), animated, 0.28);
     BCVSetLayerValue(_orbitTrack, @"opacity", @1.0, animated, 0.20);
 
+    [self bcv_applyCometColorsAnimated:animated];
+    BCVSetLayerValue(_pulseRing, @"strokeColor", BCVCGColor(_rippleColor.CGColor), animated, 0.32);
+}
+
+- (void)bcv_applyCometColorsAnimated:(BOOL)animated {
+    UIColor *accent = _cometColor ?: BCVAccentColor();
+    UIColor *bright = _cometColor ?: [UIColor colorWithRed:0.38 green:0.70 blue:1.0 alpha:1.0];
+    UIColor *tip = _cometColor ?: [UIColor whiteColor];
+    if (_failureFeedbackActive) {
+        // 失败红色优先于自定义色；期间刷新外观不会提前恢复蓝/自定义色。
+        UIColor *danger = BCVDangerColor();
+        BCVSetLayerValue(_tailGradient, @"colors", @[
+            (id)[danger colorWithAlphaComponent:0.0].CGColor,
+            (id)[danger colorWithAlphaComponent:0.10].CGColor,
+            (id)[danger colorWithAlphaComponent:0.70].CGColor,
+            (id)danger.CGColor,
+        ], animated, 0.12);
+        BCVSetLayerValue(_headHalo, @"colors", @[
+            (id)[danger colorWithAlphaComponent:0.55].CGColor,
+            (id)[danger colorWithAlphaComponent:0.18].CGColor,
+            (id)[danger colorWithAlphaComponent:0.0].CGColor,
+        ], animated, 0.12);
+        BCVSetLayerValue(_headDot, @"backgroundColor", BCVCGColor(danger.CGColor), animated, 0.12);
+        BCVSetLayerValue(_headCore, @"backgroundColor", BCVCGColor([UIColor whiteColor].CGColor), animated, 0.12);
+        return;
+    }
     BCVSetLayerValue(_tailGradient, @"colors", @[
-        (id)[accent colorWithAlphaComponent:0.0].CGColor,
-        (id)[bright colorWithAlphaComponent:0.34].CGColor,
-        (id)[bright colorWithAlphaComponent:0.92].CGColor,
-        (id)[UIColor whiteColor].CGColor,
+        (id)BCVColorWithRelativeAlpha(accent, 0.0).CGColor,
+        (id)BCVColorWithRelativeAlpha(bright, 0.34).CGColor,
+        (id)BCVColorWithRelativeAlpha(bright, 0.92).CGColor,
+        (id)tip.CGColor,
     ], animated, 0.32);
     BCVSetLayerValue(_headHalo, @"colors", @[
-        (id)[bright colorWithAlphaComponent:0.58].CGColor,
-        (id)[accent colorWithAlphaComponent:0.22].CGColor,
-        (id)[accent colorWithAlphaComponent:0.0].CGColor,
+        (id)BCVColorWithRelativeAlpha(bright, 0.58).CGColor,
+        (id)BCVColorWithRelativeAlpha(accent, 0.22).CGColor,
+        (id)BCVColorWithRelativeAlpha(accent, 0.0).CGColor,
     ], animated, 0.32);
     BCVSetLayerValue(_headDot, @"backgroundColor", BCVCGColor(bright.CGColor), animated, 0.32);
-
-    [self bcv_animateCometOpacity:busy ? 1.0 : 0.0];
-    BCVSetLayerValue(_headHalo, @"opacity", @(busy ? 0.95 : 0.0), animated, 0.32);
+    BCVSetLayerValue(_headCore, @"backgroundColor", BCVCGColor(tip.CGColor), animated, 0.32);
 }
 
 - (void)bcv_animateCometOpacity:(CGFloat)opacity {
@@ -815,7 +943,9 @@ static BOOL BCVWriteGlyphNote(NSString *path, NSString *text, NSError **error) {
 }
 
 - (void)bcv_playSuccessPulse {
+    // 保留 3.0.1 Reduce Motion 行为：不播放涟漪；自定义外观不会绕过此开关。
     if (!BCVAnimationsAllowed() || !self.motionEnabled) return;
+    BCVSetLayerValue(_pulseRing, @"strokeColor", BCVCGColor(_rippleColor.CGColor), NO, 0.0);
     [CATransaction begin];
     [CATransaction setDisableActions:YES];
     _pulseRing.opacity = 0.0;
@@ -824,17 +954,15 @@ static BOOL BCVWriteGlyphNote(NSString *path, NSString *text, NSError **error) {
 
     CABasicAnimation *scale = [CABasicAnimation animationWithKeyPath:@"transform.scale"];
     scale.fromValue = @1.0;
-    // 目标最大扩散 1.72×1.40；紧凑磁贴按实际边界限幅，避免边框裁切。
-    CGFloat rippleExtent = CGRectGetWidth(CGPathGetBoundingBox(_pulseRing.path)) * 0.5 + _pulseRing.lineWidth * 0.5;
-    CGFloat pulseScale = rippleExtent > 0.0 ? MIN(1.72 * kBCVEffectSizeScale,
-        BCVEffectSafeRadius(self.bounds) / rippleExtent) : 1.0;
-    scale.toValue = @(MAX(1.0, pulseScale));
+    // 目标倍率由几何重建缓存；逐次事件不读偏好，也不覆盖自定义涟漪颜色。
+    scale.toValue = @(_rippleScale);
     CABasicAnimation *fade = [CABasicAnimation animationWithKeyPath:@"opacity"];
     fade.fromValue = @0.52;
     fade.toValue = @0.0;
     CAAnimationGroup *pulse = [CAAnimationGroup animation];
     pulse.animations = @[scale, fade];
     pulse.duration = 0.62;
+    pulse.beginTime = [_pulseRing convertTime:CACurrentMediaTime() fromLayer:nil];
     pulse.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
     [_pulseRing addAnimation:pulse forKey:@"pulse"];
 
@@ -850,7 +978,10 @@ static BOOL BCVWriteGlyphNote(NSString *path, NSString *text, NSError **error) {
 #pragma mark - 持续动画开关
 
 - (void)setMotionEnabled:(BOOL)enabled {
-    if (enabled) [self reloadCustomGlyphIfNeeded];
+    if (enabled) {
+        [self bcv_reloadAppearanceIfNeeded];
+        [self reloadCustomGlyphIfNeeded];
+    }
     if (_motionEnabled == enabled) return;
     _motionEnabled = enabled;
     if (!enabled) {
@@ -870,7 +1001,10 @@ static BOOL BCVWriteGlyphNote(NSString *path, NSString *text, NSError **error) {
 
 - (void)didMoveToWindow {
     [super didMoveToWindow];
-    if (self.window) [self reloadCustomGlyphIfNeeded];
+    if (self.window) {
+        [self bcv_reloadAppearanceIfNeeded];
+        [self reloadCustomGlyphIfNeeded];
+    }
     if (!self.window) {
         [self bcv_stopOrbitAnimations];
     } else if (self.connected && !self.busy && self.motionEnabled) {

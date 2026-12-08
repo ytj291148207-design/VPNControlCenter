@@ -95,10 +95,11 @@ check('Custom PNG alpha drives a mask, not an uncoloured original image',
 check('Mask geometry is local to the custom globe, not its parent',
       '_customGlobeMask.frame = _customGlobeLayer.bounds;' in method('bcv_rebuildPaths',tile) and
       '_customGlobeMask.frame = _customGlobeLayer.frame' not in tile)
-palette = method('bcv_applyPaletteAnimated',tile)
-check('Vector and custom globe share the exact same ink and colour animation',
+palette = method('bcv_applyColorsAnimated',tile)
+check('Custom PNG has independent ON/OFF ink without changing vector colour',
       'BCVSetLayerValue(_globe, @"strokeColor", BCVCGColor(ink.CGColor), animated, 0.32);' in palette and
-      'BCVSetLayerValue(_customGlobeLayer, @"backgroundColor", BCVCGColor(ink.CGColor), animated, 0.32);' in palette)
+      'BCVSetLayerValue(_customGlobeLayer, @"backgroundColor", BCVCGColor(pngInk.CGColor), animated, 0.32);' in palette and
+      'UIColor *pngInk = on ? _glyphOnColor : _glyphOffColor;' in palette)
 check('Globe ink depends on actual connection, never on optimistic target',
       'BOOL on = _connected;' in palette and '_targetOn' not in palette and
       'colorWithRed:0.04 green:0.40 blue:0.98 alpha:1.0' in palette and
@@ -111,6 +112,29 @@ check('Hot reload keeps current colour and fallback restores vector layers',
 check('State recolouring and layout do not read or regenerate PNG bitmaps',
       all(x not in palette+method('layoutSubviews',tile)+method('bcv_rebuildPaths',tile) for x in
           ('BCVReadCustomPNG(', 'reloadCustomGlyphIfNeeded', 'CGImageSourceCreate', 'UIGraphics')))
+appearance = (ROOT/'Sources/BCVAppearance.m').read_text()
+settings = (ROOT/'Sources/BCVAppearanceSettingsController.m').read_text()
+import plistlib
+info = plistlib.loads((ROOT/'Resources/Info.plist').read_bytes())
+check('CCSupport Settings detail controller wired without replacing module principal',
+      info.get('CCSPreferencesRootListController') == 'BCVAppearanceSettingsController' and
+      info.get('NSPrincipalClass') == 'BCVModule' and
+      'Preferences' in (ROOT/'Makefile').read_text())
+check('All requested appearance keys used by Settings and tile',
+      all(key in settings and key in tile for key in ('BCVCometSizeKey','BCVCometColorKey',
+          'BCVRippleSizeKey','BCVRippleColorKey','BCVGlyphSizeKey','BCVGlyphOnColorKey','BCVGlyphOffColorKey')))
+check('Persistence reads precise scope and rejects inherited global defaults',
+      appearance.count('CFPreferencesCopyValue(') == 2 and
+      'CFPreferencesCopyAppValue(' not in appearance and
+      'kCFPreferencesCurrentUser, kCFPreferencesAnyHost' in appearance)
+check('Cross-process notifications and fallback on restored display are wired',
+      'CFNotificationCenterGetDarwinNotifyCenter()' in appearance and
+      'BCVAppearanceDidChangeNotification' in tile and
+      'bcv_reloadAppearanceIfNeeded' in method('setMotionEnabled',tile) and
+      'bcv_reloadAppearanceIfNeeded' in method('didMoveToWindow',tile))
+check('No disk preferences reads from layout or path construction',
+      all(x not in method('layoutSubviews',tile)+method('bcv_rebuildPaths',tile) for x in
+          ('BCVAppearanceValues(', 'BCVAppearanceReload(', 'CFPreferences')))
 cc = os.environ.get('CC') or shutil.which('clang') or shutil.which('cc')
 if not cc:
     raise RuntimeError('A C compiler is required for executable regression tests')
@@ -119,11 +143,17 @@ with tempfile.TemporaryDirectory() as tmp:
     subprocess.run([cc,'-std=c11','-Wall','-Wextra','-Werror','-ISources',
                     'Tests/presentation_policy_test.c','-lm','-o',str(binary)],cwd=ROOT,check=True)
     executed = subprocess.check_output([str(binary)],text=True).strip()
+    appearance_binary = pathlib.Path(tmp)/'appearance-test'
+    subprocess.run([cc,'-std=c11','-Wall','-Wextra','-Werror','-fsanitize=undefined','-ISources',
+                    'Tests/appearance_validation_test.c','-lm','-o',str(appearance_binary)],cwd=ROOT,check=True)
+    appearance_executed = subprocess.check_output([str(appearance_binary)],text=True).strip()
 report = {'device_tested':False,'uikit_runtime_tested':False,
+          'appearance_production_c_executed':True,'appearance_result':appearance_executed,
           'production_c_policy_executed':True,'policy_test_result':executed,
           'source_wiring_checks':checks}
 if len(sys.argv)>1:
     out = pathlib.Path(sys.argv[1]); out.parent.mkdir(parents=True,exist_ok=True)
     out.write_text(json.dumps(report,ensure_ascii=False,indent=2)+'\n')
 print(executed)
+print(appearance_executed)
 print(f'PASS: {len(checks)} source-wiring regression checks (not a device interaction test).')

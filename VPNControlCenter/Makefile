@@ -33,6 +33,8 @@ BetterCCVPN_BUNDLE_EXTENSION = bundle
 BetterCCVPN_RESOURCE_DIRS = Resources
 BetterCCVPN_CFLAGS = -fobjc-arc -Iheaders -ISources $(LX_PTRAUTH_CFLAGS)
 BetterCCVPN_FILES = $(wildcard Sources/*.m)
+BetterCCVPN_FRAMEWORKS = UIKit Foundation QuartzCore CoreFoundation ImageIO
+BetterCCVPN_PRIVATE_FRAMEWORKS = Preferences
 BetterCCVPN_LDFLAGS = Frameworks/ControlCenterUIKit.tbd
 BetterCCVPN_INSTALL_PATH = /Library/ControlCenter/Bundles/
 

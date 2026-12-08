@@ -1,9 +1,9 @@
 Package: com.brkr1.tweaks.betterccvpn
 Name: VPN切换
 Depends: mobilesubstrate, com.opa334.ccsupport, firmware (>= 15.0)
-Version: 3.0.1
+Version: 3.1
 Architecture: iphoneos-arm
-Description: 控制中心 VPN 开关：轻点连接/断开，长按展开列表支持切换；自定义图标路径：Library/ControlCenter/Bundles/BetterCCVPN.bundle，文件命名为 CustomGlyph.png。
+Description: 控制中心 VPN 开关：轻点连接/断开，长按切换配置；设置→控制中心→VPN切换可自定义彗星、涟漪大小颜色及 PNG 素材开启/关闭颜色和大小，支持恢复默认。素材路径 Library/ControlCenter/Bundles/BetterCCVPN.bundle/CustomGlyph.png。
 Maintainer: Ntonia
 Author: Ntonia
 Section: Tweaks

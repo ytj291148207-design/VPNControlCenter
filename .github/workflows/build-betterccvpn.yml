@@ -1,8 +1,8 @@
-name: Build VPN 3.0.1 custom glyph tint fix
+name: Build VPN 3.1 appearance settings
 
 on:
   push:
-    branches: [vpn-3.0.1-custom-tint]
+    branches: [vpn-3.1-appearance-settings]
     paths:
       - 'VPNControlCenter/**'
       - '.github/workflows/build-betterccvpn.yml'
@@ -61,7 +61,7 @@ jobs:
           cd VPNControlCenter
           make package THEOS_PACKAGE_SCHEME=rootless FINALPACKAGE=1
           mkdir -p dist
-          cp packages/*.deb "dist/VPN切换_3.0.1_Rootless.deb"
+          cp packages/*.deb "dist/VPN切换_3.1_Rootless.deb"
           MODULE=.theos/obj/BetterCCVPN.bundle/BetterCCVPN
           test -x "$MODULE"
           lipo "$MODULE" -verify_arch arm64 arm64e
@@ -72,7 +72,7 @@ jobs:
           set -euo pipefail
           export PATH="$THEOS/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
           cd VPNControlCenter
-          bash roothide-repack.sh "dist/VPN切换_3.0.1_Rootless.deb" "dist/VPN切换_3.0.1_RootHide.deb"
+          bash roothide-repack.sh "dist/VPN切换_3.1_Rootless.deb" "dist/VPN切换_3.1_RootHide.deb"
 
       - name: Validate final packages and source invariants
         run: |
@@ -88,7 +88,7 @@ jobs:
           import pathlib, zipfile
           root=pathlib.Path('.')
           project=root/'VPNControlCenter'
-          out=project/'dist/VPN切换_3.0.1_Source.zip'
+          out=project/'dist/VPN切换_3.1_Source.zip'
           with zipfile.ZipFile(out,'w',zipfile.ZIP_DEFLATED) as z:
               for p in sorted(project.rglob('*')):
                   rel=p.relative_to(project)
@@ -100,7 +100,7 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: VPN-3.0.1-custom-tint-${{ github.run_number }}
+          name: VPN-3.1-appearance-settings-${{ github.run_number }}
           path: VPNControlCenter/dist/*
           if-no-files-found: error
           retention-days: 30
