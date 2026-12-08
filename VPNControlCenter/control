@@ -1,0 +1,10 @@
+Package: com.brkr1.tweaks.betterccvpn
+Name: VPN切换
+Depends: mobilesubstrate, com.opa334.ccsupport, firmware (>= 15.0)
+Version: 3.0.1
+Architecture: iphoneos-arm
+Description: 控制中心 VPN 开关：轻点连接/断开，长按展开列表支持切换；自定义图标路径：Library/ControlCenter/Bundles/BetterCCVPN.bundle，文件命名为 CustomGlyph.png。
+Maintainer: Ntonia
+Author: Ntonia
+Section: Tweaks
+Icon: https://raw.githubusercontent.com/ytj291148207-design/VPNControlCenter/vpn-3.0-sileo-icon/VPNControlCenter/Resources/IconSquare.png
