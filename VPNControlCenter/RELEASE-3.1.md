@@ -39,7 +39,7 @@
 - 新增 `CCSPreferencesRootListController = BCVAppearanceSettingsController`。
 - 控制器遵循 CCSupport 的 PSListController detail-controller 合同，同 bundle 显式链接系统 Preferences.framework，不依赖 Cephei 或新第三方设置框架。
 - Settings 构建模块列表时即可能加载该 bundle，加载时不触发 VPN 操作。
-- GitHub Actions/macOS 编译 arm64 + arm64e，保留 `-fno-ptrauth-objc-class-ro` 保护。
+- GitHub Actions/macOS 编译 arm64 + arm64e，固定使用含私有 Preferences stub 的 Theos iPhoneOS16.5 SDK，而非 Xcode latest 公共 SDK；最低部署仍为 iOS 15。保留 `-fno-ptrauth-objc-class-ro` 保护。
 - Rootless 包位于 `/var/jb/Library/...`；RootHide 包位于 `Library/...`，二进制 ID 为 `@loader_path/.jbroot/...`，修改后重新签名。此重打包脚本不是通用的任意 DEB 转换器。
 - `Scripts/verify_test_packages.py` 验证两个实际 DEB、版本/入口、架构、最低部署、类名、系统框架依赖、图标及 CodeDirectory 代码页哈希；这些验证不建立 Apple 证书信任。
 

@@ -1,15 +1,8 @@
 ARCHS = arm64 arm64e
 
-TARGET := iphone:clang:latest:15.0
+# Pin the bundled patched SDK: Xcode's latest public SDK has no Preferences.framework.
+TARGET := iphone:clang:16.5:15.0
 TARGET_OS_DEPLOYMENT_VERSION = 15.0
-
-ifeq ($(THEOS_PACKAGE_SCHEME), rootless)
-    ifneq ($(wildcard $(THEOS)/sdks/iPhoneOS15.6.sdk),)
-        SYSROOT = $(THEOS)/sdks/iPhoneOS15.6.sdk
-        SDKVERSION = 15.6
-        INCLUDE_SDKVERSION = 15.6
-    endif
-endif
 
 include $(THEOS)/makefiles/common.mk
 
