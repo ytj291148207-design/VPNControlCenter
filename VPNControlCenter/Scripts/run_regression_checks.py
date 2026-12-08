@@ -1,0 +1,105 @@
+#!/usr/bin/env python3
+"""Executable policy tests + wiring regressions. Not a device/UIKit runtime test."""
+import json, os, pathlib, re, shutil, subprocess, sys, tempfile
+ROOT = pathlib.Path(__file__).resolve().parents[1]
+source = (ROOT/'Sources/BCVContentViewController.m').read_text()
+header = (ROOT/'Sources/BCVContentViewController.h').read_text()
+tile = (ROOT/'Sources/BCVTileView.m').read_text()
+checks = []
+
+def check(label, condition):
+    if not condition:
+        raise AssertionError(label)
+    checks.append(label)
+
+def method(name, text=source):
+    start = re.search(r'^- \([^\n]+\)'+re.escape(name)+r'(?=[: {])', text, re.M)
+    if not start:
+        raise AssertionError('Missing method: '+name)
+    rest = text[start.start():]
+    end = re.search(r'\n(?:- |@end)', rest)
+    return rest[:end.start()] if end else rest
+
+compact, host = source.split('@implementation BCVContentViewController', 1)
+check('Native controller isolated by UIKit child containment',
+      '@interface BCVContentViewController : UIViewController' in header and
+      '@interface BCVCompactButtonController : CCUIButtonModuleViewController' in source and
+      all(x in host for x in ('addChildViewController:', 'didMoveToParentViewController:',
+                              'addSubview:_compactController.view')))
+check('Native root never replaced after superclass load',
+      'self.view =' not in compact and 'self.view =' not in method('viewDidLoad',host))
+check('Single explicit TouchUpInside route, no private tap-selector dependency',
+      compact.count('@selector(bcv_primaryAction:forEvent:)') == 1 and
+      'UIControlEventTouchUpInside | UIControlEventPrimaryActionTriggered' in compact and
+      'forControlEvents:UIControlEventTouchUpInside];' in compact and
+      'buttonTapped:' not in source and 'UITapGestureRecognizer' not in source)
+check('Gesture-only press feedback cannot invoke VPN switch',
+      'bcv_tileTapped' not in compact and
+      'self.activationHandler()' not in method('bcv_touchDown',compact) and
+      'self.activationHandler()' not in method('bcv_touchReleased',compact))
+check('Glyph never intercepts touches or autoresizes to expanded bounds',
+      '_tileView.userInteractionEnabled = YES' not in source and
+      '_animatedGlyph.userInteractionEnabled = YES' not in source and
+      '_tileView.autoresizingMask' not in source and
+      '_tileView.frame = self.buttonView.bounds' not in source)
+check('Tap gated by production presentation policy',
+      'BCVCompactMayActivate' in method('bcv_tileTapped'))
+check('Layout uses cached compact geometry and visibility gate',
+      all(x in method('bcv_layoutCompactController') for x in
+          ('BCVCompactSideForLayout', 'BCVCompactMayBeVisible', 'compact.hidden = !visible',
+           'compact.userInteractionEnabled = visible')))
+check('No compact reveal or timer fallback during will-collapse',
+      '_tileView.alpha' not in method('willTransitionToExpandedContentMode') and
+      'dispatch_after' not in method('willTransitionToExpandedContentMode') and
+      'BCVPresentationCollapsing' in method('willTransitionToExpandedContentMode'))
+check('Completion uses actual final mode, including cancelled transitions',
+      '_bcvExpanded = didTransition;' in method('didTransitionToExpandedContentMode') and
+      'BCVPresentationExpanded : BCVPresentationCompact' in method('didTransitionToExpandedContentMode'))
+check('Transitional panel keeps safe expanded geometry, including initial construction',
+      'BCVSafePanelLayout' in method('bcv_panelFrameForBounds') and
+      'bcv_panelFrameForBounds:self.view.bounds' in method('viewDidLayoutSubviews',host) and
+      'initWithFrame:[self bcv_panelFrameForBounds:self.view.bounds]' in method('bcv_buildPanel'))
+completion = method('didTransitionToExpandedContentMode')
+check('Dismissed, unsolicited and duplicate did callbacks cannot reopen panel',
+      completion.index('BCVMayFinishTransition(_ccVisible, _awaitingTransitionCompletion)') <
+      completion.index('_bcvExpanded = didTransition;') and
+      '_awaitingTransitionCompletion = NO;' in completion and
+      '_awaitingTransitionCompletion = NO;' in method('bcv_ccBecameHidden'))
+check('Only a visible will registers a new pending completion',
+      method('willTransitionToExpandedContentMode').index('if (!_ccVisible) return;') <
+      method('willTransitionToExpandedContentMode').index('_awaitingTransitionCompletion = YES;'))
+check('CC dismissal resets panel, mode, press and stale callbacks together',
+      all(x in method('bcv_ccBecameHidden') for x in
+          ('BCVPresentationCompact', '_panelView.hidden = YES', 'setPressed:NO',
+           '_contentToken++', '_transitionToken++', 'bcv_layoutCompactController')))
+check('No permanent dependency on ancestor gesture recognizers',
+      'requireGestureRecognizerToFail:' not in source and
+      'gesture.enabled && ![_blockedAncestorPans containsObject:gesture]' in source)
+check('Real indicator gutter and explicit content width constraints',
+      all(x in source for x in ('BCVListIndicatorGutter', 'constant:-BCVListIndicatorGutter',
+          'automaticallyAdjustsScrollIndicatorInsets = NO',
+          'contentLayoutGuide.widthAnchor constraintEqualToAnchor:_scrollView.frameLayoutGuide.widthAnchor')))
+check('Native selection is driven by actual VPN state',
+      '_compactController.selected = connected;' in method('bcv_updateHeaderWithConnected') and
+      'MTMaterialView' not in tile)
+check('All vector animation layers preserved',
+      all(x in tile for x in ('_orbitTrack', '_pulseRing', '_cometLayer', '_globeFill', '_globe')))
+check('Custom glyph instructions bundled and PNG opt-in only',
+      (ROOT/'Resources/CustomGlyph-README.md').is_file() and
+      not (ROOT/'Resources/CustomGlyph.png').exists())
+cc = os.environ.get('CC') or shutil.which('clang') or shutil.which('cc')
+if not cc:
+    raise RuntimeError('A C compiler is required for executable regression tests')
+with tempfile.TemporaryDirectory() as tmp:
+    binary = pathlib.Path(tmp)/'presentation-test'
+    subprocess.run([cc,'-std=c11','-Wall','-Wextra','-Werror','-ISources',
+                    'Tests/presentation_policy_test.c','-lm','-o',str(binary)],cwd=ROOT,check=True)
+    executed = subprocess.check_output([str(binary)],text=True).strip()
+report = {'device_tested':False,'uikit_runtime_tested':False,
+          'production_c_policy_executed':True,'policy_test_result':executed,
+          'source_wiring_checks':checks}
+if len(sys.argv)>1:
+    out = pathlib.Path(sys.argv[1]); out.parent.mkdir(parents=True,exist_ok=True)
+    out.write_text(json.dumps(report,ensure_ascii=False,indent=2)+'\n')
+print(executed)
+print(f'PASS: {len(checks)} source-wiring regression checks (not a device interaction test).')
